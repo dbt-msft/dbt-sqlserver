@@ -222,6 +222,14 @@ class SnapshotNewRecordMode:
         results = run_dbt(["snapshot"])
         assert len(results) == 1
 
+        # The delete marker is a new row, so it needs its own dbt_scd_id.
+        duplicates = project.run_sql(
+            "select dbt_scd_id from {schema}.snapshot_actual"
+            " group by dbt_scd_id having count(*) > 1",
+            fetch="all",
+        )
+        assert duplicates == []
+
 
 class TestSnapshotNewRecordMode(SnapshotNewRecordMode):
     pass
