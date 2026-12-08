@@ -69,7 +69,13 @@ class TestQuietRunSkipsTheDescribe:
         return {"mat_object.sql": select_star_view}
 
     def test_describe_follows_the_dependencies(self, project):
-        project.run_sql(f"create table {project.test_schema}.gate_source (a varchar(10))")
+        # A filtered index leaves a dependency row pointing the table at itself; the
+        # quiet run below hangs if the walk follows it.
+        project.run_sql(
+            f"create table {project.test_schema}.gate_source (id int not null, a int null);"
+            f"create unique index ux_gate_source_a on {project.test_schema}.gate_source (a)"
+            f" where a is not null"
+        )
         run_dbt(["run"])
 
         _, log = run_dbt_and_capture(["--debug", "run"])
@@ -79,7 +85,7 @@ class TestQuietRunSkipsTheDescribe:
         project.run_sql(f"alter table {project.test_schema}.gate_source add b int")
         _, log = run_dbt_and_capture(["--debug", "run"])
         assert DESCRIBE in log
-        assert _shape(project) == [("a", "varchar"), ("b", "int")]
+        assert _shape(project) == [("id", "int"), ("a", "int"), ("b", "int")]
 
         # The refresh the check ran moved the view past its source, so the next
         # run is quiet again without anything being stored.
@@ -105,7 +111,8 @@ class TestNeedsCheckFollowsDependencies:
 
 
 class TestCannotVouchFallsBackToTheDescribe:
-    """A synonym stops the walk: its target is not in the dependency closure."""
+    """A synonym stops the walk, since its target is not in the dependency closure; a
+    chain deeper than SQL Server's nesting limit does the same."""
 
     @pytest.fixture(scope="class")
     def macros(self):
@@ -124,6 +131,18 @@ class TestCannotVouchFallsBackToTheDescribe:
         assert _gate(project, f"select * from {schema}.gate_synonym") == 1
         _, log = run_dbt_and_capture(["--debug", "run"])
         assert DESCRIBE in log
+
+    def test_a_chain_past_32_levels_still_checks(self, project):
+        schema = project.test_schema
+        project.run_sql(f"create table {schema}.gate_base (a int)")
+        project.run_sql(f"create view {schema}.gate_v1 as select * from {schema}.gate_base")
+        for level in range(2, 34):
+            project.run_sql(
+                f"create view {schema}.gate_v{level} as select * from {schema}.gate_v{level - 1}"
+            )
+
+        assert _gate(project, f"select * from {schema}.gate_v10", identifier="gate_v10") == 0
+        assert _gate(project, f"select * from {schema}.gate_v33", identifier="gate_v33") == 1
 
 
 class TestTextGuardOnACaseSensitiveDatabase:

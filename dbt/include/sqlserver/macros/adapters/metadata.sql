@@ -256,8 +256,11 @@
     sp_refreshview and ALTER AUTHORIZATION all move it, as do an index drop, an indexed
     view's index drop and a change-tracking toggle. A grant, a deny and an extended-property
     write do not, and none of them changes a column.
-    - The closure is walked with sys.sql_expression_dependencies. option (maxrecursion 0)
-      because the default stops at 100 levels.
+    - The closure is walked with sys.sql_expression_dependencies, adding each object once
+      and expanding only the level added last: a filtered index leaves a row pointing the
+      table at itself, and following it never ends. The walk stops after 32 passes,
+      SQL Server's own limit on nested views and functions (error 217), and stops vouching
+      for the closure there.
     - needs_check is also 1 when the walk cannot vouch for an input, so the describe keeps
       its answer: an unresolved or cross-database reference, a linked server, a synonym, an
       encrypted module, a caller-dependent name, or text naming a system view of another
@@ -270,21 +273,27 @@
   set nocount on;
   declare @root int = object_id({{ object_name }}, 'V');
   declare @needs_check bit = 1;
-  declare @nodes table (node_id int primary key);
+  declare @nodes table (node_id int primary key, level int);
   declare @flat nvarchar(max);
+  declare @added int = 1;
+  declare @depth int = 0;
 
   if @root is not null
   begin
-      ;with closure as (
-          select @root as node_id
-          union all
-          select d.referenced_id
-          from closure as c
+      insert @nodes (node_id, level) values (@root, 0);
+      while @added > 0 and @depth < 32
+      begin
+          insert @nodes (node_id, level)
+          select distinct d.referenced_id, @depth + 1
+          from @nodes as n
           join sys.sql_expression_dependencies as d {{ information_schema_hints() }}
-            on d.referencing_id = c.node_id
-          where d.referenced_id is not null
-      )
-      insert @nodes (node_id) select distinct node_id from closure option (maxrecursion 0);
+            on d.referencing_id = n.node_id
+          where n.level = @depth
+            and d.referenced_id is not null
+            and not exists (select 1 from @nodes as seen where seen.node_id = d.referenced_id);
+          set @added = @@rowcount;
+          set @depth += 1;
+      end;
 
       {#- the body without white space, brackets or quotes, so `otherdb . sys . tables`
           reads as `otherdb.sys.tables`. -#}
@@ -293,11 +302,13 @@
           nchar(9) + nchar(10) + nchar(13) + nchar(32) + nchar(160) + N'[]"',
           replicate(nchar(1), 8)), nchar(1), N'');
 
-      {#- Matched with the collation on each comparison: a variable takes the database's
-          collation, so a COLLATE on the assignment is lost and a case-sensitive database
-          would miss an upper-case OPENQUERY. -#}
+      {#- `@added` is still above 0 only when the walk left its 32-pass cap with the closure
+          growing. Matched with the collation on each comparison: a variable takes the
+          database's collation, so a COLLATE on the assignment is lost and a case-sensitive
+          database would miss an upper-case OPENQUERY. -#}
       set @needs_check = case when
-          isnull(has_perms_by_name(N'sys.sql_expression_dependencies', N'OBJECT', N'SELECT'), 0) <> 1
+          @added > 0
+          or isnull(has_perms_by_name(N'sys.sql_expression_dependencies', N'OBJECT', N'SELECT'), 0) <> 1
           or isnull(has_perms_by_name(db_name(), N'DATABASE', N'VIEW DEFINITION'), 0) <> 1
           or exists (
               select 1
