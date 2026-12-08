@@ -283,7 +283,8 @@ class TestDeltaKey:
         )
 
     def test_unknown_key_column_is_named(self, project):
-        run_dbt(["run", "--select", "key_bad_model"])
+        # The first build validates delta_key against the table it just built, so the
+        # typo fails here rather than on the next run.
         results = run_dbt(["run", "--select", "key_bad_model"], expect_pass=False)
         assert "delta_key column 'nope'" in results[0].message
 
@@ -393,6 +394,11 @@ delta_cap_model_sql = """
 select id, val from {{ target.schema }}.cap_src
 """
 
+delta_hier_model_sql = """
+{{ config(materialized="table", table_refresh_method="delta", as_columnstore=False) }}
+select id, node from {{ target.schema }}.hier_src
+"""
+
 delta_wide_model_sql = """
 {{ config(materialized="table", table_refresh_method="delta", as_columnstore=False) }}
 select 1 as id{% for i in range(520) %}, cast('x' as varchar(5)) as c{{ i }}{% endfor %}
@@ -408,6 +414,7 @@ class TestDeltaComparability:
             "wide_model.sql": delta_wide_model_sql,
             "json_vector_model.sql": delta_json_vector_model_sql,
             "cap_model.sql": delta_cap_model_sql,
+            "hier_model.sql": delta_hier_model_sql,
         }
 
     def test_alias_types_compare_as_their_base_type(self, project):
@@ -528,3 +535,32 @@ class TestDeltaComparability:
             ["run", "--select", "cap_model", "--vars", "cap: 101"], expect_pass=False
         )
         assert "Invalid delta_max_churn_percent '101'" in results[0].message
+
+    def test_hierarchyid_is_comparable(self, project):
+        """A CLR type on the comparable list takes the delta path, not the full swap."""
+        s = project.test_schema
+        execute(
+            project,
+            f"""
+            CREATE TABLE {s}.hier_src (id int, node hierarchyid);
+            WITH n AS (SELECT TOP (100) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n
+                       FROM sys.all_objects)
+            INSERT {s}.hier_src
+            SELECT n, CAST('/' + CAST(n AS varchar(10)) + '/' AS hierarchyid) FROM n;
+            """,
+        )
+        run_dbt(["run", "--select", "hier_model"])
+        execute(project, f"UPDATE {s}.hier_src SET node = '/999/' WHERE id = 1")
+        _, log = run_dbt_and_capture(["run", "--select", "hier_model"])
+        # A blocked type warns and swaps, which also exits cleanly: the warning is
+        # what tells this apart from the delta path.
+        assert "cannot compare" not in log
+        assert "fell back to the full swap" not in log
+        assert (
+            execute(
+                project,
+                f"SELECT CAST(node AS varchar(10)) FROM {s}.hier_model WHERE id = 1",
+                fetch=True,
+            )[0][0]
+            == "/999/"
+        )

@@ -104,18 +104,37 @@
 {% endmacro %}
 
 
+{#- System types the comparison keys can read. =, EXCEPT, INTERSECT and
+    CHECKSUM either reject a type outside this set (`xml`, `text`, `ntext`,
+    `image`, `geography`, `geometry`, `json`, `vector`, any CLR UDT) or read
+    only part of it (`sql_variant` ignores trailing spaces and base-type
+    changes). An allow-list, not a deny-list: a type nobody has tried yet takes
+    the full swap rather than failing the run inside the swap's transaction.
+    Names are sys.types names; a rowversion column reports as `timestamp`, and
+    an alias type is resolved to its system type first. -#}
+{% macro sqlserver__delta_comparable_types() %}
+  {{- return([
+    'bigint', 'int', 'smallint', 'tinyint', 'bit',
+    'decimal', 'numeric', 'money', 'smallmoney', 'float', 'real',
+    'char', 'varchar', 'nchar', 'nvarchar', 'sysname', 'binary', 'varbinary',
+    'date', 'time', 'datetime', 'datetime2', 'smalldatetime', 'datetimeoffset',
+    'uniqueidentifier', 'hierarchyid', 'timestamp'
+  ]) -}}
+{% endmacro %}
+
+
 {#- Why the delta cannot compare the table, or none.
-      unsupported type  EXCEPT, INTERSECT or CHECKSUM cannot compare it, or
-                        it is sql_variant, whose = ignores trailing spaces and
-                        base-type changes
+      unsupported type  not a sqlserver__delta_comparable_types entry:
+                        see that macro for what each family does instead
       collation         differs between the table and the new build: EXCEPT
                         between them raises Msg 468
       too many columns  the gone table, a column per key, passes SQL
                         Server's 1024 -#}
 {% macro sqlserver__delta_blocker(columns, types, conflicts) %}
+  {%- set comparable = sqlserver__delta_comparable_types() -%}
   {%- set unsupported = [] -%}
   {%- for col in columns -%}
-    {%- if types[col.name | lower] in ['xml', 'text', 'ntext', 'image', 'geography', 'geometry', 'sql_variant', 'json', 'vector'] -%}
+    {%- if types[col.name | lower] not in comparable -%}
       {%- do unsupported.append(col.name) -%}
     {%- endif -%}
   {%- endfor -%}
@@ -169,7 +188,9 @@
 
 
 {#- The delta_max_churn_percent config: past this share of the build's rows
-    deleted, the delta takes the full swap. -#}
+    missing from the target, the delta takes the full swap. Counts deletions
+    only: an insert-heavy build pays the diff plus its inserts and does not
+    trip this. -#}
 {% macro sqlserver__delta_max_churn_percent() %}
   {%- set percent = config.get('delta_max_churn_percent', 15) -%}
   {%- if percent is not number or percent is sameas true or percent is sameas false
@@ -226,15 +247,19 @@
   {#- delta: the table of rows to delete, created empty here for the same
       reason as the scratch table (its Sch-M must not join the swap's
       transaction), and shaped from the target's keys. Skipped on a schema
-      change, which takes the rename-swap: the target's columns, delta_key
-      and the comparability checks describe the table being replaced. -#}
+      change, which takes the rename-swap: the target's columns and the
+      comparability checks describe the table being replaced. -#}
   {%- set use_delta = false -%}
   {%- set delta_key = [] -%}
   {%- set delta_types = {} -%}
   {%- set schema = check_for_schema_changes(refresh_relation, target_relation) if refresh_method == 'delta' else none -%}
+  {#- Resolved before the schema check: a schema change never uses the key, but
+      a typo in it has to fail this run rather than the next one. -#}
+  {% if schema %}
+    {%- set delta_key = sqlserver__delta_key_columns(schema['source_columns'], target_relation) -%}
+  {% endif %}
   {% if schema and not schema['schema_changed'] %}
     {%- set target_columns = schema['target_columns'] -%}
-    {%- set delta_key = sqlserver__delta_key_columns(target_columns, target_relation) -%}
     {%- set probe = sqlserver__delta_probe(target_relation, refresh_relation) -%}
     {%- set delta_types = probe['types'] -%}
     {%- set blocker = sqlserver__delta_blocker(target_columns, delta_types, probe['conflicts']) -%}
@@ -341,9 +366,12 @@
             duplicates  scratch has rows equal on every key: set operations
                         would collapse them (exact check, see
                         sqlserver__delta_dupes_sql)
-            churn       more than delta_max_churn_percent of rows differ:
-                        past that the full swap is cheaper; TOP stops the
-                        EXCEPT once it is clear
+            churn       more than delta_max_churn_percent of the build's rows
+                        are missing from the target: past that the full swap
+                        is cheaper even with this diff paid. TOP bounds what
+                        goes into gone, not the diff: on the heaps this
+                        refresh builds, EXCEPT reads both tables in full
+                        first, so a fallback can cost the diff plus the swap.
             count       target row count differs after the delta: it held
                         duplicates, or a CHECKSUM missed an equal row
           The CHECKSUM equality gives the delete a hashable join; INTERSECT

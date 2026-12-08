@@ -182,6 +182,15 @@
       (#819). A post-hook that needs the indexes: transaction: false. -#}
   {% do adapter.commit_if_open() %}
 
+  {#- delta_key names a column of the model. The dml stage resolves it for
+      every refresh; a create (or prebuilt) run never stages, so validate it
+      here against the table that now exists, or the typo would only surface on
+      the next run. -#}
+  {% if table_refresh_method == 'delta' and not use_dml_refresh
+        and config.get('delta_key') %}
+    {% do sqlserver__delta_key_columns(adapter.get_columns_in_relation(target_relation), target_relation) %}
+  {% endif %}
+
   {#- Tmp views, dropped by name now that nothing is open. build scope
       dropped its own in the fused batch; the dml fallback rebuild dropped
       its own too; IF EXISTS covers both. -#}
