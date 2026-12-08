@@ -181,13 +181,18 @@
     {%- if strategy.hard_deletes == 'new_record' %}
         {%set source_query = "select * from "~temp_snapshot_relation%}
         {% set source_sql_cols = get_column_schema_from_query(source_query) %}
+        {% set snapshotted_cols = get_list_of_column_names(get_columns_in_relation(target_relation)) | map('lower') | list %}
         ,
         deletion_records as (
 
             select
             'insert' as dbt_change_type,
             {%- for col in source_sql_cols -%}
+            {%- if col.column | lower in snapshotted_cols -%}
             snapshotted_data.{{ adapter.quote(col.column) }},
+            {%- else -%}
+            source_data.{{ adapter.quote(col.column) }},
+            {%- endif -%}
             {% endfor -%}
             {%- if strategy.unique_key | is_list -%}
                 {%- for key in strategy.unique_key -%}
