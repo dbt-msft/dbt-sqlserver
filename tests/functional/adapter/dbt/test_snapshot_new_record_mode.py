@@ -349,3 +349,140 @@ class TestSnapshotNewRecordValidToCurrent:
             fetch="all",
         )
         assert len(markers) == 1
+
+
+_new_column_source_sql = """
+create table {database}.{schema}.src_customers (
+    id INTEGER,
+    first_name VARCHAR(50),
+    last_name VARCHAR(50),
+    email VARCHAR(50),
+    updated_at DATETIME2(6)
+);
+
+insert into {database}.{schema}.src_customers (id, first_name, last_name, email, updated_at) values
+(1, 'John', 'Doe', 'john.doe@example.com', '2023-01-01 10:00:00'),
+(2, 'Jane', 'Smith', 'jane.smith@example.com', '2023-01-02 11:00:00'),
+(3, 'Bob', 'Johnson', 'bob.johnson@example.com', '2023-01-03 12:00:00');
+"""
+
+_new_column_add_sql = """
+alter table {database}.{schema}.src_customers add dummy_column VARCHAR(50) null;
+"""
+
+_new_column_timestamp_sql = """
+{% snapshot snapshot_customers %}
+    {{ config(unique_key='id', strategy='timestamp', updated_at='updated_at', hard_deletes='new_record') }}
+    select * from {{ target.database }}.{{ target.schema }}.src_customers
+{% endsnapshot %}
+"""
+
+_new_column_check_sql = """
+{% snapshot snapshot_customers %}
+    {{ config(unique_key='id', strategy='check', check_cols='all', hard_deletes='new_record') }}
+    select * from {{ target.database }}.{{ target.schema }}.src_customers
+{% endsnapshot %}
+"""
+
+_new_column_check_cols_sql = """
+{% snapshot snapshot_customers %}
+    {{ config(unique_key='id', strategy='check', check_cols=['first_name', 'email'], hard_deletes='new_record') }}
+    select * from {{ target.database }}.{{ target.schema }}.src_customers
+{% endsnapshot %}
+"""
+
+_new_column_ephemeral_sql = """
+{{ config(materialized='ephemeral') }}
+
+select * from {{ target.database }}.{{ target.schema }}.src_customers
+"""
+
+_new_column_ephemeral_yml = """
+snapshots:
+  - name: snapshot_customers
+    relation: ref('ephemeral_customers')
+    config:
+      unique_key: id
+      strategy: check
+      check_cols: all
+      hard_deletes: new_record
+"""
+
+_ref_snapshot_customers_sql = """
+select * from {{ ref('snapshot_customers') }}
+"""
+
+
+class SnapshotNewColumnMode:
+    snapshot_sql = None
+
+    @pytest.fixture(scope="class")
+    def snapshots(self):
+        return {"snapshot.sql": self.snapshot_sql}
+
+    def test_add_column(self, project):
+        project.run_sql(_new_column_source_sql)
+        run_dbt(["snapshot"])
+        project.run_sql(_new_column_add_sql)
+
+        results = run_dbt(["snapshot"])
+        assert len(results) == 1
+
+        rows, nulls = project.run_sql(
+            "select count(*), count(dummy_column) from {schema}.snapshot_customers",
+            fetch="one",
+        )
+        assert (rows, nulls) == (3, 0)
+
+
+class TestSnapshotNewColumnTimestamp(SnapshotNewColumnMode):
+    snapshot_sql = _new_column_timestamp_sql
+
+
+class TestSnapshotNewColumnCheckCols(SnapshotNewColumnMode):
+    snapshot_sql = _new_column_check_cols_sql
+
+
+class TestSnapshotNewColumnWithDelete(SnapshotNewColumnMode):
+    snapshot_sql = _new_column_check_sql
+
+    def test_add_column(self, project):
+        project.run_sql(_new_column_source_sql)
+        run_dbt(["snapshot"])
+        project.run_sql(_new_column_add_sql)
+        project.run_sql("delete from {database}.{schema}.src_customers where id = 3")
+
+        results = run_dbt(["snapshot"])
+        assert len(results) == 1
+
+        rows = project.run_sql("select count(*) from {schema}.snapshot_customers", fetch="one")
+        marker = project.run_sql(
+            "select dummy_column from {schema}.snapshot_customers where dbt_is_deleted = 'True'",
+            fetch="all",
+        )
+        assert rows[0] == 6
+        assert len(marker) == 1 and marker[0][0] is None
+
+
+class TestSnapshotNewColumnEphemeral:
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "ephemeral_customers.sql": _new_column_ephemeral_sql,
+            "snapshots.yml": _new_column_ephemeral_yml,
+            "ref_snapshot.sql": _ref_snapshot_customers_sql,
+        }
+
+    def test_add_column(self, project):
+        project.run_sql(_new_column_source_sql)
+        run_dbt(["snapshot"])
+        project.run_sql(_new_column_add_sql)
+
+        results = run_dbt(["snapshot"])
+        assert len(results) == 1
+
+        rows, nulls = project.run_sql(
+            "select count(*), count(dummy_column) from {schema}.snapshot_customers",
+            fetch="one",
+        )
+        assert (rows, nulls) == (6, 0)
