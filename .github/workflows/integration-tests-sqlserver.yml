@@ -136,6 +136,12 @@ jobs:
           INSTALL_EXTRA: ${{ matrix.backend == 'pyodbc' && 'pyodbc' || (matrix.backend == 'adbc' && 'adbc' || 'mssql') }}
         run: uv pip install --system -e ".[$INSTALL_EXTRA]" --group dev
 
+      - name: Enable deadlock tracing
+        env:
+          SQLSERVER_TEST_DRIVER: "ODBC Driver ${{ matrix.msodbc_version }} for SQL Server"
+          SQLSERVER_TEST_BACKEND: ${{ matrix.backend }}
+        run: python devops/deadlock_graphs.py --enable-trace
+
       - name: Run functional tests
         run: pytest -n auto -ra -v tests/functional --profile "ci_sql_server"
         env:
@@ -144,3 +150,10 @@ jobs:
           DBT_TEST_USER_3: DBT_TEST_USER_3
           SQLSERVER_TEST_DRIVER: "ODBC Driver ${{ matrix.msodbc_version }} for SQL Server"
           SQLSERVER_TEST_BACKEND: ${{ matrix.backend }}
+
+      - name: Dump deadlock graphs
+        if: always()
+        env:
+          SQLSERVER_TEST_DRIVER: "ODBC Driver ${{ matrix.msodbc_version }} for SQL Server"
+          SQLSERVER_TEST_BACKEND: ${{ matrix.backend }}
+        run: python devops/deadlock_graphs.py
