@@ -1,11 +1,19 @@
-from typing import Any, ClassVar, Dict
+from dataclasses import dataclass
+from typing import Any, ClassVar, Dict, Optional
 
 from dbt_common.exceptions import DbtRuntimeError
 
 from dbt.adapters.base.column import Column
 
 
+@dataclass
 class SQLServerColumn(Column):
+    # Positional: sql_convert_columns_in_relation builds columns with
+    # api.Column(*row), so this has to stay last and match the select list in
+    # sqlserver__get_columns_in_relation.
+    # sys.columns.collation_name: None for non-character columns.
+    collation: Optional[str] = None
+
     TYPE_LABELS: ClassVar[Dict[str, str]] = {
         "STRING": "VARCHAR(8000)",
         "VARCHAR": "VARCHAR(8000)",
