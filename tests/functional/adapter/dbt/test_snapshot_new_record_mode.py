@@ -222,6 +222,14 @@ class SnapshotNewRecordMode:
         results = run_dbt(["snapshot"])
         assert len(results) == 1
 
+        # The closed row and its delete marker: two rows, each with its own dbt_scd_id.
+        rows, scd_ids = project.run_sql(
+            "select count(*), count(distinct dbt_scd_id)"
+            " from {schema}.snapshot_actual where id = 1",
+            fetch="one",
+        )
+        assert (rows, scd_ids) == (2, 2)
+
 
 class TestSnapshotNewRecordMode(SnapshotNewRecordMode):
     pass
