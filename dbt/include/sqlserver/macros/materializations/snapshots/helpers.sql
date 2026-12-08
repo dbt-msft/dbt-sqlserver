@@ -96,9 +96,6 @@
         {% else %}
             {{ columns.dbt_valid_to }} is null
         {% endif %}
-        {%- if strategy.hard_deletes == 'new_record' -%}
-            and {{ columns.dbt_is_deleted }} = 'False'
-        {% endif -%}
     ),
     insertions_source_data as (
         select *,
@@ -132,7 +129,10 @@
         left outer join snapshotted_data
             on {{ unique_key_join_on(strategy.unique_key, "snapshotted_data", "source_data") }}
             where {{ unique_key_is_null(strategy.unique_key, "snapshotted_data") }}
-            or ({{ unique_key_is_not_null(strategy.unique_key, "snapshotted_data") }} and ({{ strategy.row_changed }}))
+            or ({{ unique_key_is_not_null(strategy.unique_key, "snapshotted_data") }} and (
+                {{ strategy.row_changed }}
+                {%- if strategy.hard_deletes == 'new_record' %} or snapshotted_data.{{ columns.dbt_is_deleted }} = 'True'{% endif %}
+            ))
     ),
     updates as (
         select 'update' as dbt_change_type, source_data.*,
@@ -143,7 +143,10 @@
         from updates_source_data as source_data
         join snapshotted_data
         on {{ unique_key_join_on(strategy.unique_key, "snapshotted_data", "source_data") }}
-        where ({{ strategy.row_changed }})
+        where (
+            {{ strategy.row_changed }}
+            {%- if strategy.hard_deletes == 'new_record' %} or snapshotted_data.{{ columns.dbt_is_deleted }} = 'True'{% endif %}
+        )
     )
     {%- if strategy.hard_deletes == 'invalidate' or strategy.hard_deletes == 'new_record' %}
         ,
@@ -161,6 +164,18 @@
             left join deletes_source_data as source_data
             on {{ unique_key_join_on(strategy.unique_key, "snapshotted_data", "source_data") }}
             where {{ unique_key_is_null(strategy.unique_key, "source_data") }}
+            {%- if strategy.hard_deletes == 'new_record' %}
+            and not (
+                --avoid updating the record's valid_to if the latest entry is marked as deleted
+                snapshotted_data.{{ columns.dbt_is_deleted }} = 'True'
+                and
+                {% if config.get('dbt_valid_to_current') -%}
+                    snapshotted_data.{{ columns.dbt_valid_to }} = {{ config.get('dbt_valid_to_current') }}
+                {%- else -%}
+                    snapshotted_data.{{ columns.dbt_valid_to }} is null
+                {%- endif %}
+            )
+            {%- endif %}
         )
     {%- endif %}
     {%- if strategy.hard_deletes == 'new_record' %}
@@ -190,6 +205,16 @@
             left join deletes_source_data as source_data
             on {{ unique_key_join_on(strategy.unique_key, "snapshotted_data", "source_data") }}
             where {{ unique_key_is_null(strategy.unique_key, "source_data") }}
+            and not (
+                --avoid inserting a new record if the latest one is marked as deleted
+                snapshotted_data.{{ columns.dbt_is_deleted }} = 'True'
+                and
+                {% if config.get('dbt_valid_to_current') -%}
+                    snapshotted_data.{{ columns.dbt_valid_to }} = {{ config.get('dbt_valid_to_current') }}
+                {%- else -%}
+                    snapshotted_data.{{ columns.dbt_valid_to }} is null
+                {%- endif %}
+            )
         )
     {%- endif %}
     select * from insertions
