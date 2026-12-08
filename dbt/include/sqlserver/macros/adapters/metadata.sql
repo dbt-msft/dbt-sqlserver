@@ -202,10 +202,20 @@
     - The values are inlined, typed by the parameter list: the function needs nvarchar and
       mssql-python binds str as varchar. -#}
 {% macro sqlserver__get_view_skip_check_sql(relation, compiled_sql) -%}
-  {%- set object_name = "quotename(@schema) + '.' + quotename(@identifier)" -%}
   {%- set check_sql -%}
+  declare @root int;
+  {#- Hinted join, not OBJECT_ID(): resolving the name takes a shared lock on the
+      schema's sys.sysschobjs row and Sch-S on the schema, which a concurrent DROP
+      SCHEMA holds exclusively while it waits for Sch-M. -#}
+  select @root = o.object_id
+  from sys.objects as o {{ information_schema_hints() }}
+  join sys.schemas as s {{ information_schema_hints() }} on s.schema_id = o.schema_id
+  where s.name = @schema
+    and o.name = @identifier
+    and o.type = 'V';
+
   select
-      object_definition(object_id({{ object_name }}, 'V')) as definition,
+      object_definition(@root) as definition,
       case when exists (
           select 1
           from (
@@ -220,7 +230,7 @@
                      name, system_type_id, user_type_id,
                      max_length, precision, scale, collation_name
               from sys.columns {{ information_schema_hints() }}
-              where object_id = object_id({{ object_name }}, 'V')
+              where object_id = @root
           ) as cached
             on described.column_ordinal = cached.column_ordinal
           where described.column_ordinal is null
@@ -235,7 +245,7 @@
              or isnull(described.collation_name, '') collate database_default
                     <> isnull(cached.collation_name, '') collate database_default
       ) then 1 else 0 end as needs_refresh
-  where object_id({{ object_name }}, 'V') is not null
+  where @root is not null
   {%- endset -%}
   {{ get_use_database_sql(relation.database) }}
   exec sp_executesql N'{{ escape_single_quotes(check_sql) }}',
@@ -268,10 +278,19 @@
     - Run through sp_executesql, so the statement text is the same for every view and SQL
       Server caches one plan for all of them. -#}
 {% macro sqlserver__get_view_needs_check_sql(relation, compiled_sql) -%}
-  {%- set object_name = "quotename(@schema) + '.' + quotename(@identifier)" -%}
   {%- set check_sql -%}
   set nocount on;
-  declare @root int = object_id({{ object_name }}, 'V');
+  declare @root int;
+  {#- The view is found by a hinted join, not OBJECT_ID(): resolving the name takes a
+      shared lock on the schema's sys.sysschobjs row and Sch-S on the schema, and a
+      concurrent DROP SCHEMA holds the row exclusively while it waits for Sch-M. -#}
+  select @root = o.object_id
+  from sys.objects as o {{ information_schema_hints() }}
+  join sys.schemas as s {{ information_schema_hints() }} on s.schema_id = o.schema_id
+  where s.name = @schema
+    and o.name = @identifier
+    and o.type = 'V';
+
   declare @needs_check bit = 1;
   declare @nodes table (node_id int primary key, level int);
   declare @flat nvarchar(max);

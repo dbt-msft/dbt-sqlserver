@@ -47,6 +47,13 @@ probe_model_sql = """
 select 1 as id
 """
 
+# get_view_needs_check_sql returns SQL; the materialization runs it with run_query.
+gate_macro = """
+{% macro check_view_gate(relation, body) %}
+  {% do run_query(get_view_needs_check_sql(relation, body)) %}
+{% endmacro %}
+"""
+
 
 class BlockingWriter:
     """A second session holding uncommitted DDL in the test schema.
@@ -56,8 +63,9 @@ class BlockingWriter:
     it creates never actually exist.
     """
 
-    def __init__(self, project):
+    def __init__(self, project, extra_schema=None):
         self.project = project
+        self.extra_schema = extra_schema
         self.ready = threading.Event()
         self.release = threading.Event()
         self.error = None
@@ -73,6 +81,10 @@ class BlockingWriter:
                             f"create table {self.project.test_schema}.nolock_blocker_{i} "
                             f"(id int not null)"
                         )
+                    if self.extra_schema is not None:
+                        # DROP SCHEMA holds Sch-M on the schema and X on its own
+                        # sys.sysschobjs row: a name resolved inside it waits.
+                        self.project.adapter.execute(f"drop schema [{self.extra_schema}]")
                     self.ready.set()
                     self.release.wait(timeout=BLOCKER_HOLD_SECONDS)
                 finally:
@@ -102,28 +114,59 @@ class TestCatalogLookupNotBlockedByExternalDdl:
     def models(self):
         return {"probe_model.sql": probe_model_sql}
 
-    def test_get_relation_last_modified_ignores_uncommitted_ddl(self, project):
+    @pytest.fixture(scope="class")
+    def macros(self):
+        return {"check_view_gate.sql": gate_macro}
+
+    def test_catalog_lookups_ignore_uncommitted_ddl(self, project):
         run_dbt(["run"])
         relation = relation_from_name(project.adapter, "probe_model")
 
-        with BlockingWriter(project):
-            with project.adapter.connection_named("nolock_reader"):
-                project.adapter.execute(f"set lock_timeout {READER_LOCK_TIMEOUT_MS}")
+        # A schema the blocker drops inside its transaction; the gate is asked
+        # about a view in it that does not exist, which is how the lookup runs
+        # during a teardown.
+        schema = f"{project.test_schema}_gone"
+        project.run_sql(f"create schema [{schema}]")
+        missing_view = project.adapter.Relation.create(
+            database=relation.database,
+            schema=schema,
+            identifier="missing",
+            type="view",
+        )
 
-                started = time.time()
-                try:
-                    project.adapter.execute_macro(
-                        "get_relation_last_modified",
-                        kwargs={"information_schema": None, "relations": [relation]},
-                    )
-                except Exception as exc:
-                    raise AssertionError(
-                        "get_relation_last_modified blocked behind another session's "
-                        f"uncommitted DDL after {time.time() - started:.2f}s: {exc}. "
-                        "The sys.objects/sys.schemas reads need "
-                        "{{ information_schema_hints() }}."
-                    ) from exc
-                finally:
-                    # dbt keeps named connections open for reuse, so restore the
-                    # server default rather than leaking a timeout into later tests.
-                    project.adapter.execute("set lock_timeout -1")
+        try:
+            with BlockingWriter(project, extra_schema=schema):
+                with project.adapter.connection_named("nolock_reader"):
+                    project.adapter.execute(f"set lock_timeout {READER_LOCK_TIMEOUT_MS}")
+                    try:
+                        assert_does_not_block(
+                            project.adapter,
+                            "get_relation_last_modified",
+                            {"information_schema": None, "relations": [relation]},
+                            "uncommitted CREATE TABLE",
+                        )
+                        assert_does_not_block(
+                            project.adapter,
+                            "check_view_gate",
+                            {"relation": missing_view, "body": "select 1 as id"},
+                            "uncommitted DROP SCHEMA",
+                        )
+                    finally:
+                        # dbt keeps named connections open for reuse, so restore the
+                        # server default rather than leaking a timeout into later tests.
+                        project.adapter.execute("set lock_timeout -1")
+        finally:
+            project.run_sql(f"drop schema if exists [{schema}]")
+
+
+def assert_does_not_block(adapter, macro, kwargs, behind):
+    started = time.time()
+    try:
+        adapter.execute_macro(macro, kwargs=kwargs)
+    except Exception as exc:
+        raise AssertionError(
+            f"{macro} blocked behind another session's {behind} after "
+            f"{time.time() - started:.2f}s: {exc}. Its catalog reads need "
+            "{{ information_schema_hints() }}, and its view lookup must not resolve "
+            "the name with OBJECT_ID()."
+        ) from exc
