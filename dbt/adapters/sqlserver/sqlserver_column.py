@@ -8,6 +8,9 @@ from dbt.adapters.base.column import Column
 
 @dataclass
 class SQLServerColumn(Column):
+    # Positional: sql_convert_columns_in_relation builds columns with
+    # api.Column(*row), so this has to stay last and match the select list in
+    # sqlserver__get_columns_in_relation.
     # sys.columns.collation_name: None for non-character columns.
     collation: Optional[str] = None
 
