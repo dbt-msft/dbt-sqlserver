@@ -113,6 +113,15 @@ snapshots:
       hard_deletes: new_record
 """
 
+_snapshots_check_yml = """
+snapshots:
+  - name: snapshot_actual
+    config:
+      strategy: check
+      check_cols: all
+      hard_deletes: new_record
+"""
+
 _ref_snapshot_sql = """
 select * from {{ ref('snapshot_actual') }}
 """
@@ -173,6 +182,38 @@ _delete_sql = """
 delete from {schema}.seed where id = 1
 """
 
+_reinsert_sql = """
+insert into {schema}.seed
+    (id, first_name, last_name, email, gender, ip_address, updated_at)
+values
+    (1, 'Judith', 'Kennedy', '(not provided)', 'Female', '54.60.24.128', '2200-01-01 12:00:00')
+"""
+
+# A check-strategy snapshot with hard_deletes: new_record and a sentinel
+# dbt_valid_to_current, so the marker's open value is not NULL.
+_seed_valid_to_current_sql = """
+create table {database}.{schema}.seed (id INTEGER, first_name VARCHAR(50));
+
+insert into {database}.{schema}.seed (id, first_name) values (1, 'Judith'), (2, 'Arthur');
+"""
+
+_snapshot_valid_to_current_sql = """
+{% snapshot snapshot_actual %}
+    select * from {{ target.database }}.{{ target.schema }}.seed
+{% endsnapshot %}
+"""
+
+_snapshots_valid_to_current_yml = """
+snapshots:
+  - name: snapshot_actual
+    config:
+      unique_key: id
+      strategy: check
+      check_cols: all
+      hard_deletes: new_record
+      dbt_valid_to_current: "cast('9999-12-31' as date)"
+"""
+
 
 class SnapshotNewRecordMode:
     @pytest.fixture(scope="class")
@@ -223,13 +264,88 @@ class SnapshotNewRecordMode:
         assert len(results) == 1
 
         # The closed row and its delete marker: two rows, each with its own dbt_scd_id.
-        rows, scd_ids = project.run_sql(
-            "select count(*), count(distinct dbt_scd_id)"
-            " from {schema}.snapshot_actual where id = 1",
-            fetch="one",
+        self.assert_id1(project, rows=2, scd_ids=2)
+
+        # A run with the key still absent adds no second marker.
+        results = run_dbt(["snapshot"])
+        assert len(results) == 1
+        self.assert_id1(project, rows=2, scd_ids=2)
+
+        # A returning key closes the marker and starts a new current row.
+        project.run_sql(_reinsert_sql)
+        results = run_dbt(["snapshot"])
+        assert len(results) == 1
+        self.assert_id1(project, rows=3, scd_ids=3)
+        self.assert_open_rows(project, ["False"])
+
+        # Deleting it again closes the new row and adds a second marker.
+        project.run_sql(_delete_sql)
+        results = run_dbt(["snapshot"])
+        assert len(results) == 1
+        self.assert_id1(project, rows=4, scd_ids=4)
+
+        # And a repeat run changes nothing.
+        results = run_dbt(["snapshot"])
+        assert len(results) == 1
+        self.assert_id1(project, rows=4, scd_ids=4)
+
+    @staticmethod
+    def assert_id1(project, rows, scd_ids):
+        counts = tuple(
+            project.run_sql(
+                "select count(*), count(distinct dbt_scd_id)"
+                " from {schema}.snapshot_actual where id = 1",
+                fetch="one",
+            )
         )
-        assert (rows, scd_ids) == (2, 2)
+        assert counts == (rows, scd_ids), counts
+
+    @staticmethod
+    def assert_open_rows(project, is_deleted):
+        open_rows = tuple(
+            project.run_sql(
+                "select dbt_is_deleted from {schema}.snapshot_actual"
+                " where id = 1 and dbt_valid_to is null",
+                fetch="all",
+            )
+        )
+        assert tuple(row[0] for row in open_rows) == tuple(is_deleted), open_rows
 
 
 class TestSnapshotNewRecordMode(SnapshotNewRecordMode):
     pass
+
+
+class TestSnapshotNewRecordCheckMode(SnapshotNewRecordMode):
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "snapshots.yml": _snapshots_check_yml,
+            "ref_snapshot.sql": _ref_snapshot_sql,
+        }
+
+
+class TestSnapshotNewRecordValidToCurrent:
+    @pytest.fixture(scope="class")
+    def snapshots(self):
+        return {"snapshot.sql": _snapshot_valid_to_current_sql}
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"snapshots.yml": _snapshots_valid_to_current_yml}
+
+    def test_snapshot_new_record_mode(self, project):
+        project.run_sql(_seed_valid_to_current_sql)
+        run_dbt(["snapshot"])
+
+        project.run_sql(_delete_sql)
+        run_dbt(["snapshot"])
+
+        # The sentinel valid_to must not make the marker look open again.
+        run_dbt(["snapshot"])
+        markers = project.run_sql(
+            "select dbt_scd_id from {schema}.snapshot_actual"
+            " where id = 1 and dbt_is_deleted = 'True'",
+            fetch="all",
+        )
+        assert len(markers) == 1
