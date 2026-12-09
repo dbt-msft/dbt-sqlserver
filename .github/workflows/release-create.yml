@@ -61,11 +61,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.value }}
         run: |
-          args=(--title "v$VERSION" --notes-file notes.md --generate-notes)
+          # Idempotent: a dispatch that failed after this point, in the PyPI job
+          # for instance, can be re-run without deleting the release first.
+          args=(--title "v$VERSION" --notes-file notes.md)
           if [[ "$VERSION" =~ (a|b|rc)[0-9]+$ ]]; then
             args+=(--prerelease)
           fi
-          gh release create "v$VERSION" "${args[@]}"
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            gh release edit "v$VERSION" "${args[@]}"
+          else
+            gh release create "v$VERSION" "${args[@]}" --generate-notes
+          fi
 
   # The release above is published with GITHUB_TOKEN, which does not trigger
   # workflows, so the PyPI job is called here rather than left to the

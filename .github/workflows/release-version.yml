@@ -40,4 +40,4 @@ jobs:
       - name: Build and publish package
         run: |
           python -m build
-          twine upload dist/*
+          twine upload --skip-existing dist/*
