@@ -39,6 +39,9 @@ jobs:
   integration-tests-sql-server:
     name: ${{ matrix.backend }} / Py${{ matrix.python_version }} / SQL${{ matrix.sqlserver_version }} / ODBC${{ matrix.msodbc_version }} / ${{ matrix.collation }}
     if: github.actor != 'dependabot[bot]'
+    # A lock wait has no timeout of its own, and the dump below still runs when
+    # this fires.
+    timeout-minutes: 60
     strategy:
       # Smaller matrix allows this to check if a failure is specific.
       fail-fast: false
@@ -136,6 +139,11 @@ jobs:
           INSTALL_EXTRA: ${{ matrix.backend == 'pyodbc' && 'pyodbc' || (matrix.backend == 'adbc' && 'adbc' || 'mssql') }}
         run: uv pip install --system -e ".[$INSTALL_EXTRA]" --group dev
 
+      - name: Enable deadlock tracing
+        env:
+          SQLSERVER_TEST_DRIVER: "ODBC Driver ${{ matrix.msodbc_version }} for SQL Server"
+        run: python devops/wait_diagnostics.py --enable-trace
+
       - name: Run functional tests
         run: pytest -n auto -ra -v tests/functional --profile "ci_sql_server"
         env:
@@ -144,3 +152,9 @@ jobs:
           DBT_TEST_USER_3: DBT_TEST_USER_3
           SQLSERVER_TEST_DRIVER: "ODBC Driver ${{ matrix.msodbc_version }} for SQL Server"
           SQLSERVER_TEST_BACKEND: ${{ matrix.backend }}
+
+      - name: Dump deadlock graphs
+        if: always()
+        env:
+          SQLSERVER_TEST_DRIVER: "ODBC Driver ${{ matrix.msodbc_version }} for SQL Server"
+        run: python devops/wait_diagnostics.py
