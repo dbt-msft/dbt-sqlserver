@@ -238,6 +238,7 @@
   where object_id({{ object_name }}, 'V') is not null
   {%- endset -%}
   {{ get_use_database_sql(relation.database) }}
+  -- deadlock-diagnostic gate={{ relation.schema }}.{{ relation.identifier }}
   exec sp_executesql N'{{ escape_single_quotes(check_sql) }}',
       N'@schema sysname, @identifier sysname, @dbt_sqlserver_skip_check_body nvarchar(max)',
       @schema = N'{{ escape_single_quotes(relation.schema) }}',
@@ -353,6 +354,7 @@
   end
   {%- endset -%}
   {{ get_use_database_sql(relation.database) }}
+  -- deadlock-diagnostic gate={{ relation.schema }}.{{ relation.identifier }}
   exec sp_executesql N'{{ escape_single_quotes(check_sql) }}',
       N'@schema sysname, @identifier sysname, @dbt_sqlserver_body nvarchar(max)',
       @schema = N'{{ escape_single_quotes(relation.schema) }}',
