@@ -142,11 +142,11 @@ The following environment variables are available:
 
 ## Releasing a new version
 
-Bump the version number in `dbt/adapters/sqlserver/__version__.py`, then publish a GitHub Release with a tag named `v<version>`. `CHANGELOG.md` gets one section per final version:
+Bump the version number in `dbt/adapters/sqlserver/__version__.py` and merge it to `master`, then run the [Create release](.github/workflows/release-create.yml) workflow from `master` (`gh workflow run release-create.yml`). It tags `v<version>`, publishes the release with the Towncrier notes and the generated "What's Changed" list, and builds and pushes the package to PyPI. A GitHub Release published by hand takes the same path to PyPI through the `release` event.
 
-* Pre-release (`1.12.0rc4`): leave the `changes/` fragments in place and use `uv run towncrier build --draft --version <version>` as the release notes.
-* Final release (`1.12.0`): run `uv run towncrier build --version <version>`, which writes the section and removes the fragments.
+`CHANGELOG.md` gets one section per final version:
 
-A GitHub Actions workflow will be triggered to build the package and push it to PyPI.
+* Pre-release (`1.12.0rc4`): leave the `changes/` fragments in place; the notes are `towncrier build --draft --version <version>`.
+* Final release (`1.12.0`): run `uv run towncrier build --version <version>`, which writes the section and removes the fragments, before dispatching — the workflow reads the notes from it.
 
 If you're releasing support for a new version of `dbt-core`, also bump the `dbt-core` constraint in `dependencies` in `pyproject.toml`.

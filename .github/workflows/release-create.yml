@@ -1,0 +1,86 @@
+---
+name: Create release
+
+on:  # yamllint disable-line rule:truthy
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release; empty reads __version__.py
+        required: false
+        type: string
+      dry_run:
+        description: Print the notes and stop before publishing
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  create:
+    name: Create the GitHub release
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/master'
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the version
+        id: version
+        run: |
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then
+            version="$(sed -n 's/^version = "\(.*\)"$/\1/p' dbt/adapters/sqlserver/__version__.py)"
+          fi
+          python .github/scripts/verify_version.py "v$version"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build the notes
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          # Final releases read the section Towncrier already wrote; pre-releases
+          # take the draft, since their fragments stay in place.
+          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            awk -v heading="### v$VERSION" \
+              '$0 == heading { keep = 1 } keep && /^### / && $0 != heading { exit } keep' \
+              CHANGELOG.md > notes.md
+          else
+            pip install --quiet "towncrier>=26.9.0"
+            towncrier build --draft --version "$VERSION" > notes.md
+          fi
+          cat notes.md
+
+      - name: Publish the release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          # Idempotent: a dispatch that failed after this point, in the PyPI job
+          # for instance, can be re-run without deleting the release first.
+          args=(--title "v$VERSION" --notes-file notes.md)
+          if [[ "$VERSION" =~ (a|b|rc)[0-9]+$ ]]; then
+            args+=(--prerelease)
+          fi
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            gh release edit "v$VERSION" "${args[@]}"
+          else
+            gh release create "v$VERSION" "${args[@]}" --generate-notes
+          fi
+
+  # The release above is published with GITHUB_TOKEN, which does not trigger
+  # workflows, so the PyPI job is called here rather than left to the
+  # `release: published` event.
+  publish:
+    name: Publish to PyPI
+    needs: create
+    if: ${{ !inputs.dry_run }}
+    uses: ./.github/workflows/release-version.yml
+    with:
+      tag: v${{ needs.create.outputs.version }}
+    secrets: inherit
