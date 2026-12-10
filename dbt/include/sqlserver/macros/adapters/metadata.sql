@@ -204,6 +204,13 @@
 {% macro sqlserver__get_view_skip_check_sql(relation, compiled_sql) -%}
   {%- set object_name = "quotename(@schema) + '.' + quotename(@identifier)" -%}
   {%- set check_sql -%}
+  {#- The session default (-1) waits forever, and this read can be picked as a deadlock
+      victim while it waits, so bound the wait. Only when it is -1: SET LOCK_TIMEOUT needs
+      a literal and does not survive EXEC(), so a deliberate value is left alone. 50ms is
+      shorter than the compile this gate avoids. -#}
+  declare @dbt_saved_lock_timeout int = @@lock_timeout;
+  begin try
+  if @dbt_saved_lock_timeout = -1 set lock_timeout 50;
   select
       object_definition(object_id({{ object_name }}, 'V')) as definition,
       case when exists (
@@ -236,6 +243,18 @@
                     <> isnull(cached.collation_name, '') collate database_default
       ) then 1 else 0 end as needs_refresh
   where object_id({{ object_name }}, 'V') is not null
+  if @dbt_saved_lock_timeout = -1 set lock_timeout -1;
+  end try
+  begin catch
+  if @dbt_saved_lock_timeout = -1 set lock_timeout -1;
+    {#- 1205 and 1222 are contention, not faults, and the gate only decides whether the
+        body is worth compiling: rebuilding is cheaper than failing. Anything else is a
+        real error and propagates. #}
+    if error_number() in (1205, 1222)
+        select cast(null as nvarchar(max)) as definition, cast(1 as bit) as needs_refresh;
+    else
+        throw;
+  end catch
   {%- endset -%}
   {{ get_use_database_sql(relation.database) }}
   exec sp_executesql N'{{ escape_single_quotes(check_sql) }}',
@@ -270,6 +289,13 @@
 {% macro sqlserver__get_view_needs_check_sql(relation, compiled_sql) -%}
   {%- set object_name = "quotename(@schema) + '.' + quotename(@identifier)" -%}
   {%- set check_sql -%}
+  {#- The session default (-1) waits forever, and this read can be picked as a deadlock
+      victim while it waits, so bound the wait. Only when it is -1: SET LOCK_TIMEOUT needs
+      a literal and does not survive EXEC(), so a deliberate value is left alone. 50ms is
+      shorter than the compile this gate avoids. -#}
+  declare @dbt_saved_lock_timeout int = @@lock_timeout;
+  begin try
+  if @dbt_saved_lock_timeout = -1 set lock_timeout 50;
   set nocount on;
   declare @root int = object_id({{ object_name }}, 'V');
   declare @needs_check bit = 1;
@@ -351,6 +377,18 @@
 
       select object_definition(@root) as definition, @needs_check as needs_check;
   end
+  if @dbt_saved_lock_timeout = -1 set lock_timeout -1;
+  end try
+  begin catch
+  if @dbt_saved_lock_timeout = -1 set lock_timeout -1;
+    {#- 1205 and 1222 are contention, not faults, and the gate only decides whether the
+        body is worth compiling: rebuilding is cheaper than failing. Anything else is a
+        real error and propagates. #}
+    if error_number() in (1205, 1222)
+        select cast('' as nvarchar(max)) as definition, cast(1 as bit) as needs_check;
+    else
+        throw;
+  end catch
   {%- endset -%}
   {{ get_use_database_sql(relation.database) }}
   exec sp_executesql N'{{ escape_single_quotes(check_sql) }}',
