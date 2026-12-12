@@ -39,20 +39,30 @@ jobs:
           python .github/scripts/verify_version.py "v$version"
           echo "value=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Check the tag exists
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          # v* tag creation is limited to the ruleset's bypass list, which
+          # GITHUB_TOKEN is not in, so the tag is pushed before the dispatch
+          # and `gh release create` below only uses it.
+          if ! git fetch --quiet --force origin "refs/tags/v$VERSION:refs/tags/v$VERSION"; then
+            echo "::error::v$VERSION does not exist; push the tag before dispatching."
+            exit 1
+          fi
+          tag="$(git rev-parse "v$VERSION^{commit}")"
+          if ! git merge-base --is-ancestor "$tag" HEAD; then
+            echo "::error::v$VERSION ($tag) is not on ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+
       - name: Build the notes
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
-          # Final releases read the section Towncrier already wrote; pre-releases
-          # take the draft, since their fragments stay in place.
-          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            awk -v heading="### v$VERSION" \
-              '$0 == heading { keep = 1 } keep && /^### / && $0 != heading { exit } keep' \
-              CHANGELOG.md > notes.md
-          else
-            pip install --quiet "towncrier>=26.9.0"
-            towncrier build --draft --version "$VERSION" > notes.md
-          fi
+          pip install --quiet "towncrier>=26.9.0"
+          python .github/scripts/release_notes.py "$VERSION" > notes.md
           cat notes.md
 
       - name: Publish the release

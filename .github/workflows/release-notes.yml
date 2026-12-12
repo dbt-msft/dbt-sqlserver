@@ -1,0 +1,46 @@
+---
+name: Release notes
+
+on:  # yamllint disable-line rule:truthy
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag whose release body to rewrite
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  notes:
+    name: Rewrite the release body
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name }}
+
+      - name: Rewrite the body
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          # Replaces an empty body, or one that is only GitHub's generated
+          # section, with the notes. Anything written above "## What's Changed"
+          # was authored by hand and is left alone.
+          body="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .body)"
+          marker="## What's Changed"
+          authored="${body%%"$marker"*}"
+          if [ -n "$(printf '%s' "$authored" | tr -d '[:space:]')" ]; then
+            echo "The body of $TAG was written by hand; leaving it alone."
+            exit 0
+          fi
+          generated="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" --jq .body -f tag_name="$TAG")"
+          pip install --quiet "towncrier>=26.9.0"
+          python .github/scripts/release_notes.py "${TAG#v}" > notes.md
+          printf '\n\n%s\n' "$generated" >> notes.md
+          gh release edit "$TAG" --notes-file notes.md
