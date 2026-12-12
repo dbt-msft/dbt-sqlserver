@@ -61,21 +61,9 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
-          # Final releases read the section Towncrier already wrote; pre-releases
-          # take the draft, since their fragments stay in place.
-          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            awk -v heading="### v$VERSION" \
-              '$0 == heading { keep = 1 } keep && /^### / && $0 != heading { exit } keep' \
-              CHANGELOG.md > notes.md
-          else
-            pip install --quiet "towncrier>=26.9.0"
-            towncrier build --draft --version "$VERSION" > notes.md
-          fi
+          pip install --quiet "towncrier>=26.9.0"
+          python .github/scripts/release_notes.py "$VERSION" > notes.md
           cat notes.md
-          if [ ! -s notes.md ]; then
-            echo "::error::empty notes; a final release needs its CHANGELOG section (towncrier build --version $VERSION)."
-            exit 1
-          fi
 
       - name: Publish the release
         if: ${{ !inputs.dry_run }}

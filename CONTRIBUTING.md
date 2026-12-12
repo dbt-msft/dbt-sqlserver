@@ -157,4 +157,6 @@ The tag has to exist before the dispatch: `v*` tag creation is restricted to the
 * Pre-release (`1.12.0rc4`): leave the `changes/` fragments in place; the notes are `towncrier build --draft --version <version>`.
 * Final release (`1.12.0`): run `uv run towncrier build --version <version>`, which writes the section and removes the fragments, and merge it before tagging — the workflow reads the notes from it.
 
+Publishing a release from the web UI works too, from a phone for instance: [Release notes](.github/workflows/release-notes.yml) runs on `release: published` and replaces an empty body, or the one GitHub generated, with the Towncrier notes for that tag. A body written by hand is left alone.
+
 If you're releasing support for a new version of `dbt-core`, also bump the `dbt-core` constraint in `dependencies` in `pyproject.toml`.
