@@ -2,6 +2,28 @@
 
 <!-- towncrier release notes start -->
 
+### v1.12.4
+
+#### Features
+
+- `adapter.get_columns_in_relation()` now sets `collation` on each `SQLServerColumn` from `sys.columns.collation_name`, so macros can see a column's collation without another catalog query. It is `None` for non-character columns. ([#927](https://github.com/dbt-msft/dbt-sqlserver/issues/927))
+- Add `table_refresh_method: delta`, an opt-in variant of `dml` that deletes and inserts only the rows that differ between the table and the new build, and falls back to the full `dml` swap when that is unsafe or slower. See the README for its limitations, `delta_key` and `delta_max_churn_percent`.
+
+#### Bugfixes
+
+- Snapshots with `hard_deletes: new_record` no longer give the delete marker the same `dbt_scd_id` as the row it closes. ([#939](https://github.com/dbt-msft/dbt-sqlserver/issues/939))
+- Snapshots with `hard_deletes: new_record` now close the delete marker's `dbt_valid_to` when a deleted key returns, instead of leaving two rows with `dbt_valid_to` null. ([#941](https://github.com/dbt-msft/dbt-sqlserver/issues/941))
+- Snapshots with `hard_deletes: new_record` can add a source column again; the deletion record reads columns the target does not have yet from the source, so the staging query compiles and the marker's new column is NULL. ([#943](https://github.com/dbt-msft/dbt-sqlserver/issues/943))
+- A view build no longer fails when the skip pre-check loses a lock: if SQL Server picks the catalog read as a deadlock victim or it hits the session's `LOCK_TIMEOUT`, the view rebuilds instead.
+- Fix a unit test that errors leaving its `__dbt_tmp` fixture table behind, and its comparison views too when `dbt_sqlserver_use_dbt_transactions` is off.
+- Stop reporting a SQL Server warning as the reason a model failed. When warning 8153, *Null value is eliminated by an aggregate*, and an error are both raised inside a nested batch - `EXEC()`, `sp_executesql` or a stored procedure - `pyodbc` and `mssql-python` raise only the warning and discard the error. The adapter now says the real error was masked and how to find it, and still includes the warning text.
+- `full_refresh_build: prebuilt` now applies masks to the empty table before its clustered index and the load, so a mask on a clustered-index key column no longer fails a fresh build or full refresh. A mask that is refused now rolls back the create and leaves no table, where it left a loaded, unmasked one; the previous table is not restored, and the next run rebuilds it.
+
+#### Under the hood
+
+- An unchanged view compiles its body only when an object under it was modified since the view was written, instead of on every run. `sys.objects.modify_date` is the watermark, walked through `sys.sql_expression_dependencies`; unresolved, cross-database, linked-server, synonym, encrypted and other-database system view references still compile as before. No state is stored and a quiet run does not touch `modify_date`.
+
+
 ### v1.12.3
 
 #### Behavior changes
